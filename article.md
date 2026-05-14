@@ -121,49 +121,47 @@ Instead of generic insights like "high-value customers engage more," you get act
 
 But wait. There's an even more mysterious detective in town.
 
-The Oracle TabPFN doesn't need to study old case files to solve new mysteries. She practices what the research world calls "in-context learning"—understanding the pattern of the problem itself, not memorizing specific examples.
+**What TabPFN actually is:** TabPFN (Prior-Data Fitted Network) is a transformer model that was pre-trained on *millions of synthetic datasets*. It learned the general structure of tabular classification problems — not any specific dataset, but the meta-patterns of how tabular data behaves. Think of it as GPT, but instead of learning language, it learned "what tabular datasets look like."
 
-Here's where things get weird in the best possible way:
+The result? You don't train it. You just hand it your data and it predicts immediately. It treats your training set as *context* (like a prompt) and your test set as the question to answer.
+
+Here's what using it actually looks like:
 
 ```python
-class OracleTabPFN:
-    """The Oracle learns patterns from context, not training data"""
-    
-    def divine_prediction(self, context_examples, context_labels, query_examples):
-        """Oracle's mystical in-context learning - no training needed!"""
-        print("🔮 The Oracle speaks:")
-        print("I don't need to study your old cases... I understand the pattern itself.")
-        
-        # The Oracle sees patterns in the context that others miss
-        predictions = []
-        confidences = []
-        
-        for query_idx, query_row in query_df.iterrows():
-            # Find similar patterns in context (simplified TabPFN simulation)
-            similarities = self._calculate_pattern_similarity(query_row, context_df, context_labels)
-            
-            # Oracle's prediction based on pattern matching
-            prediction = np.average(context_labels, weights=similarities)
-            confidence = np.max(similarities)
-            
-            predictions.append(prediction)
-            confidences.append(confidence)
-            
-            if query_idx < 3:  # Show first few predictions
-                print(f"Query {query_idx}: Pattern similarity = {confidence:.3f}, Prediction = {prediction:.3f}")
-        
-        return np.array(predictions), np.array(confidences)
+# pip install tabpfn
+from tabpfn import TabPFNClassifier
+from sklearn.model_selection import train_test_split
+import time
+
+# Same FlixFlow data — no special preparation needed
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, random_state=42)
+
+# TabPFN works best with smaller training sets (its sweet spot is 1000-3000 rows)
+X_train_small = X_train[:1000]
+y_train_small = y_train[:1000]
+
+# This is the entire "training" step — it just stores your data as context
+tabpfn = TabPFNClassifier(device='cpu', N_ensemble_configurations=16)
+
+start = time.time()
+tabpfn.fit(X_train_small, y_train_small)  # ~3 seconds. Not training. Just storing.
+print(f"Fit time: {time.time() - start:.1f}s")
+
+# Predictions happen by passing test data through the transformer WITH training context
+predictions = tabpfn.predict_proba(X_test)[:, 1]
 ```
 
-TabPFN represents something fundamentally different from traditional ML. Most algorithms need thousands of examples to learn customer behavior. TabPFN can work with dozens. You show it 50 examples of customers who converted and 50 who didn't, then it can immediately classify new prospects with surprising accuracy.
+That's it. Three seconds. No hyperparameter tuning, no cross-validation, no gradient descent. The model already knows how tabular classification works — your data is just the context it reasons about.
 
-**This isn't just convenient—it's revolutionary for business applications.**
+**Why this matters for customer targeting:**
 
-Think about how customer behavior shifts. New products launch. Competitors change pricing. Market conditions evolve. With traditional models, you need months to collect new training data, retrain, validate, and deploy.
+Traditional ML forces a painful cycle: collect data → train model → validate → deploy → wait months → repeat. TabPFN breaks this because it doesn't need retraining when behavior shifts.
 
-With TabPFN, you adapt in real-time. A/B test a new retention campaign on 100 customers, and TabPFN immediately learns what makes the intervention successful. No retraining pipeline. No MLOps complexity. Just immediate learning from immediate feedback.
+Imagine you launch a new retention campaign. After 100 customers go through it, TabPFN can immediately predict which future customers will respond — using those 100 examples as context. No waiting for statistical significance. No retraining pipeline. No MLOps overhead.
 
-I've seen teams struggle with this exact problem. You launch a retention campaign in January, spend three months collecting performance data, another month retraining your model, only to deploy improvements in May when customer behavior has already shifted again. TabPFN collapses this cycle to days or weeks.
+Teams often struggle with this exact problem. You launch a retention campaign in January, spend three months collecting performance data, another month retraining your model, only to deploy improvements in May when customer behavior has already shifted again. TabPFN collapses this cycle from months to days.
+
+**The tradeoff on scale:** The original TabPFN (2022) had a hard limit of ~1,000 training rows and ~100 features. But this is evolving fast. TabPFN v2 (2024) extended support to 10,000+ rows, and the team is actively working on scaling further. For production customer targeting at millions of rows, you'd either subsample intelligently or use TabPFN for rapid prototyping and A/B test analysis, then deploy a traditional model trained on full data once you've validated the approach. It's not "TabPFN OR scale" — it's "TabPFN for speed, traditional models for scale, informed by what TabPFN discovered."
 
 ## The Witness Tampering Revelation: Why SHAP Explanations Lie
 
@@ -205,103 +203,19 @@ Detective GAM and Oracle TabPFN solve this because their interpretability is **i
 
 You can't tamper with witnesses who are showing you the actual crime in progress.
 
-## Building Your Own FlixFlow Investigation
+## The Hidden Patterns in Customer Behavior
 
-Want to see this in action? Here's how to generate a realistic customer dataset that will stump traditional SHAP analysis but reveal clear patterns to the new generation of interpretable models:
+The FlixFlow dataset we're working with ([download CSV here](https://github.com/shrutiroyai/gamformer-tabpfn-blog/blob/main/data/flixflow_customers.csv)) contains four hidden patterns that expose SHAP's limitations:
 
-```python
-import pandas as pd
-import numpy as np
-from dataclasses import dataclass
+**The Honeymoon Cliff**: Customers who watch 6+ hours/day in their first week but drop below 47 min by week 3 have 85% churn rate. It's not linear — it's a cliff at a specific threshold.
 
-@dataclass
-class CustomerProfile:
-    """A customer's behavioral fingerprint"""
-    honeymoon_intensity: float  # How hard they binge initially
-    genre_wandering: float     # How much they explore vs stick to favorites
-    sunday_night_dropout: bool # The mysterious Sunday effect
-    paradoxical_binger: bool   # High usage but still churns
+**Genre Wandering Death Spiral**: High genre diversity early on, followed by sudden narrowing, predicts churn. These are customers who explore everything, realize it doesn't match their taste, and narrow down before canceling.
 
-def generate_flixflow_dataset(n_customers: int = 10000) -> pd.DataFrame:
-    """Generate FlixFlow customer data with hidden patterns Detective SHAP can't see"""
-    np.random.seed(42)
-    
-    customers = []
-    
-    for customer_id in range(n_customers):
-        # Create customer profile
-        profile = CustomerProfile(
-            honeymoon_intensity=np.random.beta(2, 5),
-            genre_wandering=np.random.gamma(2, 0.3),
-            sunday_night_dropout=np.random.random() < 0.15,
-            paradoxical_binger=np.random.random() < 0.08
-        )
-        
-        # Generate behavioral patterns with hidden churn logic
-        daily_watch_minutes = generate_watch_pattern(profile)
-        genre_diversity = generate_genre_pattern(profile)
-        
-        churn_probability = calculate_hidden_churn_probability(
-            daily_watch_minutes, genre_diversity, profile
-        )
-        
-        churned = np.random.random() < churn_probability
-        
-        customers.append({
-            'customer_id': f'CUST_{customer_id:05d}',
-            'daily_watch_minutes_avg': np.mean(daily_watch_minutes),
-            'daily_watch_minutes_week1': np.mean(daily_watch_minutes[:7]),
-            'daily_watch_minutes_week3': np.mean(daily_watch_minutes[14:21]),
-            'genre_diversity_early': np.mean(genre_diversity[:10]),
-            'genre_diversity_late': np.mean(genre_diversity[20:30]),
-            'sunday_night_dropout': profile.sunday_night_dropout,
-            'completion_rate': np.random.beta(3, 2) * (0.5 if churned else 1.0),
-            'search_queries_daily': np.random.poisson(5 if not churned else 12),
-            'device_diversity': np.random.choice([1,2,3,4], p=[0.3,0.4,0.2,0.1]),
-            'subscription_tier': np.random.choice(['Basic','Standard','Premium'], p=[0.4,0.4,0.2]),
-            'churned': int(churned)
-        })
-    
-    return pd.DataFrame(customers)
+**The Sunday Night Effect**: Customers who stop watching Sunday evenings churn within 10 days. A hidden binary trigger that SHAP averages away.
 
-def calculate_hidden_churn_probability(watch_minutes, genre_diversity, profile):
-    """The true churn function that Detective SHAP will never fully uncover"""
-    churn_prob = 0.1  # Base churn rate
-    
-    # Pattern 1: Honeymoon cliff (non-linear threshold)
-    week1_avg = np.mean(watch_minutes[:7])
-    week3_avg = np.mean(watch_minutes[14:21])
-    if week1_avg > 300 and week3_avg < 60:  # Specific threshold!
-        churn_prob += 0.6
-    
-    # Pattern 2: Genre wandering death spiral
-    early_diversity = np.mean(genre_diversity[:10])
-    late_diversity = np.mean(genre_diversity[20:30])
-    if early_diversity > 2.0 and late_diversity < 1.0:
-        churn_prob += 0.4
-    
-    # Pattern 3: Sunday night effect
-    if profile.sunday_night_dropout:
-        churn_prob += 0.3
-    
-    # Pattern 4: Paradoxical bingers
-    if profile.paradoxical_binger and np.mean(watch_minutes) > 200:
-        churn_prob += 0.5
-    
-    return min(churn_prob, 0.95)
-```
+**Paradoxical Bingers**: Some high-usage customers churn *because* of high usage — they finish everything they wanted to see. SHAP assumes more usage = less churn. Wrong.
 
-This dataset contains four hidden patterns that will make SHAP explanations inconsistent and unreliable:
-
-**The Honeymoon Cliff**: Customers who watch 6+ hours/day in their first week but drop to <1 hour by week 3 have 85% churn rate. This isn't a linear relationship—it's a behavioral cliff that requires exactly the right combination of early enthusiasm and subsequent disappointment.
-
-**Genre Wandering Death Spiral**: High genre diversity early on, followed by sudden narrowing, predicts churn. These are customers who explore everything FlixFlow offers, realize it doesn't match their taste, and concentrate their final viewing on familiar content before canceling.
-
-**The Sunday Night Effect**: Customers who stop watching Sunday evenings churn within 10 days. This captures the psychology of "getting back to real life"—when streaming stops being part of someone's weekly routine, cancellation follows quickly.
-
-**Paradoxical Bingers**: Some high-usage customers churn because they "finish" the service. They binge-watch everything they wanted to see, then cancel because there's nothing left for them.
-
-SHAP will struggle with these patterns because they're fundamentally non-linear and interaction-heavy. GAMformer will reveal the shape functions that make them obvious. TabPFN will learn to recognize them from minimal examples.
+These patterns are fundamentally non-linear and interaction-heavy. GAMformer reveals the shape functions that make them obvious. TabPFN learns to recognize them from minimal examples.
 
 ## The Ultimate Showdown: Same Case, Three Approaches
 
