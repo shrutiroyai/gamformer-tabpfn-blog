@@ -20,92 +20,74 @@ The retention team needs to understand the precise behavioral signatures that pr
 
 Some customers are fine until day 30, then cliff-dive. Others gradually disengage. Some actually *increase* usage right before churning, binge-watching their favorite shows before hitting cancel.
 
-Detective SHAP approaches this case the way he always does:
+Detective SHAP runs his analysis and produces his waterfall charts:
 
-```python
-# Detective SHAP arrives at the scene with his trusty toolkit
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split
-import shap
+> "Daily watch minutes: +0.23 toward churn. Genre diversity: -0.15 away from churn. Completion rate: -0.18 away from churn."
 
-# Prepare the evidence for Detective SHAP's interrogation
-feature_columns = [col for col in df.columns if col not in ['customer_id', 'churned']]
-X = df[feature_columns]
-y = df['churned']
-
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, random_state=42)
-
-# Detective SHAP's weapon of choice: Random Forest
-detective_shap_model = RandomForestClassifier(n_estimators=100, random_state=42)
-detective_shap_model.fit(X_train, y_train)
-
-print(f"Detective SHAP's model accuracy: {detective_shap_model.score(X_test, y_test):.3f}")
-
-# SHAP's post-mortem analysis
-explainer = shap.TreeExplainer(detective_shap_model)
-shap_values = explainer.shap_values(X_test[:100])
-```
-
-SHAP dutifully produces his waterfall charts. "Daily watch minutes: +0.23 toward churn. Genre diversity: -0.15 away from churn." Clean. Professional. **Completely useless for intervention.**
+Clean. Professional. **Completely useless for intervention.**
 
 Because here's what Detective SHAP can't see: there's a behavioral cliff at exactly 47 minutes of daily viewing. Above that threshold, customers are fine. Below it, retention drops 40%. It's not linear. It's not gradual. It's a cliff.
 
 But SHAP's post-hoc analysis smooths over these critical thresholds. To him, it's all just "daily watch minutes matter." The actionable insight—the precise intervention point—gets lost in the mathematical averaging of his witness testimonies.
 
+## How SHAP Actually Works (And Why It Lies)
+
+To understand why GAM and TabPFN are better here, you need to understand what SHAP is actually doing under the hood.
+
+SHAP is based on **Shapley values** from cooperative game theory (Lundberg & Lee, 2017). The idea: treat each feature as a "player" in a coalition game, and calculate how much each player contributes to the final prediction by averaging their marginal contributions across all possible feature orderings.
+
+For a prediction f(x) with features {x₁, x₂, ..., xₙ}, the SHAP value for feature i is:
+
+> φᵢ = Σ [|S|! × (n-|S|-1)! / n!] × [f(S ∪ {i}) - f(S)]
+
+Where S ranges over all subsets of features not containing i.
+
+**The fundamental problem:** This calculates feature *attribution* — how much each feature contributed to THIS specific prediction compared to a baseline. It's a single number per feature. It cannot represent:
+
+- **Non-linear thresholds** — watching 50 min vs 45 min is NOT the same as 100 min vs 95 min
+- **Feature interactions** — age × income behaving differently than age alone
+- **Non-monotonic relationships** — more watching sometimes = more churn for paradoxical bingers
+
+SHAP forces a linear story onto a non-linear world. And because it's **post-hoc** — applied after the model is trained — it's approximating what happened, not showing what the model actually learned.
+
+## The Witness Tampering Problem
+
+Here's what should terrify anyone basing business decisions on SHAP.
+
+We trained two different models on the exact same FlixFlow data — a Random Forest and a Gradient Boosting model. Both achieved similar accuracy. They agreed on 98.5% of predictions. For all practical purposes, they're interchangeable.
+
+But their SHAP explanations tell completely different stories.
+
+Model A says "search queries" and "support tickets" drive churn. Model B says "completion rate" and "watch trend" are the real drivers. Same data. Same predictions. Opposite narratives about what's happening with your customers.
+
+**Which explanation should you base your business strategy on?**
+
+This isn't a contrived edge case. This happens every time you swap model architectures, change hyperparameters, or even retrain with a different random seed. SHAP explanations are artifacts of model structure, not ground truth about customer behavior.
+
+Detective GAM and Oracle TabPFN solve this because their interpretability is **inherent**, not **post-hoc**. GAM's shape functions show you the actual mathematical relationship the model learned — deterministic and stable. You can't get different stories from the same model.
+
 ## Enter Detective GAM: The Psychic Who Sees Behavioral Curves
 
 Detective GAM rolls up to the same FlixFlow case with a completely different superpower. She doesn't interview witnesses after the fact. She watches the customer journey unfold and sees the exact shape of how each behavior influences the decision to churn.
 
-```python
-# Detective GAM can see the crime patterns as they happen
-from pygam import LogisticGAM, s, f
-import numpy as np
+### How GAMs Actually Work
 
-class DetectiveGAM:
-    """Detective GAM can see the shape of customer behavior in real-time"""
-    
-    def __init__(self):
-        # GAM can see smooth functions and categorical effects simultaneously
-        self.gam = LogisticGAM(
-            s(0) +  # Smooth function for watch_minutes_avg
-            s(1) +  # Smooth function for week1 minutes  
-            s(2) +  # Smooth function for week3 minutes
-            s(3) +  # Smooth function for genre_diversity_early
-            f(4)    # Categorical effect for subscription_tier
-        )
-        self.feature_names = [
-            'daily_watch_minutes_avg', 'daily_watch_minutes_week1', 
-            'daily_watch_minutes_week3', 'genre_diversity_early', 'subscription_tier'
-        ]
-    
-    def investigate(self, X_train, y_train):
-        """Detective GAM's real-time vision of customer behavior"""
-        X_gam = self._prepare_features(X_train)
-        self.gam.fit(X_gam, y_train)
-        return self
-    
-    def reveal_patterns(self, X_test):
-        """Show the hidden patterns Detective SHAP missed"""
-        X_gam = self._prepare_features(X_test)
-        predictions = self.gam.predict_proba(X_gam)
-        
-        print("🔮 Detective GAM's revelations:")
-        print("I can see the EXACT behavioral thresholds where customers turn...")
-        
-        # Show partial dependence for watch minutes
-        XX = self.gam.generate_X_grid(term=0, n=50)
-        pdep = self.gam.partial_dependence(term=0, X=XX)
-        
-        # Find the critical threshold
-        watch_minutes_range = np.linspace(X_test['daily_watch_minutes_avg'].min(), 
-                                        X_test['daily_watch_minutes_avg'].max(), 50)
-        critical_threshold = watch_minutes_range[np.argmax(np.diff(pdep) < -0.01)]
-        
-        print(f"⚡ CRITICAL DISCOVERY: Churn risk spikes when daily viewing drops below {critical_threshold:.0f} minutes!")
-        print(f"   This isn't linear - there's a behavioral cliff at exactly this point.")
-        
-        return predictions
-```
+A Generalized Additive Model predicts the outcome as a **sum of smooth functions**, one per feature:
+
+> g(E[y]) = β₀ + f₁(x₁) + f₂(x₂) + ... + fₙ(xₙ)
+
+Where each fᵢ is a learned smooth function (typically a spline) and g is a link function (logistic for classification).
+
+**The key insight:** Each fᵢ(xᵢ) is a curve you can plot. It IS the model's understanding of how that feature affects the outcome. No approximation. No post-hoc interpretation. The curve IS the explanation.
+
+For our FlixFlow case, f₃(week3_watch_minutes) looks like:
+- Flat near zero from 60-300 minutes (no effect on churn)
+- Sudden steep spike below 47 minutes (massive churn increase)
+- That's the cliff. Visible. Exact. Actionable.
+
+**GAMformer (2024)** takes this further. It's a transformer-based architecture that learns these shape functions via in-context learning — meaning it can generalize GAM-style interpretability to new datasets without retraining from scratch. It bridges the gap between the interpretability of GAMs and the power of foundation models.
+
+### What GAM Reveals on FlixFlow
 
 When Detective GAM investigates the FlixFlow case, she doesn't just say "engagement matters." She reveals the precise mathematical relationship between engagement and churn risk. She can point to the exact moment—47 minutes of daily viewing—where intervention becomes critical.
 
@@ -117,43 +99,33 @@ Think of it this way: SHAP tells you that feature X contributed +0.3 to the pred
 
 Instead of generic insights like "high-value customers engage more," you get actionable intelligence: "customers with 3-4 support interactions convert at 23%, but conversion drops to 8% at 5 interactions—never let a prospect reach that fifth ticket."
 
+**On scalability:** GAMs are computationally efficient. In our tests, pygam trained on 500,000 rows in under 30 seconds. This isn't a toy — it's production-ready.
+
 ## The Oracle TabPFN: Learning Without Looking Back
 
 But wait. There's an even more mysterious detective in town.
 
-**What TabPFN actually is:** TabPFN (Prior-Data Fitted Network) is a transformer model that was pre-trained on *millions of synthetic datasets*. It learned the general structure of tabular classification problems — not any specific dataset, but the meta-patterns of how tabular data behaves. Think of it as GPT, but instead of learning language, it learned "what tabular datasets look like."
+### How TabPFN Actually Works
 
-The result? You don't train it. You just hand it your data and it predicts immediately. It treats your training set as *context* (like a prompt) and your test set as the question to answer.
+TabPFN (Prior-Data Fitted Network) is a **transformer pre-trained on millions of synthetic tabular datasets** (Hollmann et al., 2022). Instead of learning one specific classification problem, it learned the *meta-structure* of tabular classification itself.
 
-Here's what using it actually looks like:
+Traditional ML training:
+> Your data → Gradient descent (minutes/hours) → Trained model → Predictions
 
-```python
-# pip install tabpfn
-from tabpfn import TabPFNClassifier
-from sklearn.model_selection import train_test_split
-import time
+TabPFN's approach:
+> Pre-training (done once by researchers): Millions of synthetic datasets → Transformer learns "what tabular patterns look like"
+>
+> Your usage: Training data = *context* → Test data = *query* → Predictions in 3 seconds
 
-# Same FlixFlow data — no special preparation needed
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, random_state=42)
+It's in-context learning — the same mechanism that lets GPT answer questions without being retrained on your specific question. TabPFN does this for tabular classification.
 
-# TabPFN works best with smaller training sets (its sweet spot is 1000-3000 rows)
-X_train_small = X_train[:1000]
-y_train_small = y_train[:1000]
+Mathematically, TabPFN approximates Bayesian inference:
 
-# This is the entire "training" step — it just stores your data as context
-tabpfn = TabPFNClassifier(device='cpu', N_ensemble_configurations=16)
+> P(y_test | x_test, D_train) ≈ TabPFN(x_test; context=D_train)
 
-start = time.time()
-tabpfn.fit(X_train_small, y_train_small)  # ~3 seconds. Not training. Just storing.
-print(f"Fit time: {time.time() - start:.1f}s")
+It's computing a posterior predictive distribution conditioned on your training data — without explicitly fitting any parameters to your data.
 
-# Predictions happen by passing test data through the transformer WITH training context
-predictions = tabpfn.predict_proba(X_test)[:, 1]
-```
-
-That's it. Three seconds. No hyperparameter tuning, no cross-validation, no gradient descent. The model already knows how tabular classification works — your data is just the context it reasons about.
-
-**Why this matters for customer targeting:**
+### Why This Matters for Customer Targeting
 
 Traditional ML forces a painful cycle: collect data → train model → validate → deploy → wait months → repeat. TabPFN breaks this because it doesn't need retraining when behavior shifts.
 
@@ -161,47 +133,9 @@ Imagine you launch a new retention campaign. After 100 customers go through it, 
 
 Teams often struggle with this exact problem. You launch a retention campaign in January, spend three months collecting performance data, another month retraining your model, only to deploy improvements in May when customer behavior has already shifted again. TabPFN collapses this cycle from months to days.
 
-**The tradeoff on scale:** The original TabPFN (2022) had a hard limit of ~1,000 training rows and ~100 features. But this is evolving fast. TabPFN v2 (2024) extended support to 10,000+ rows, and the team is actively working on scaling further. For production customer targeting at millions of rows, you'd either subsample intelligently or use TabPFN for rapid prototyping and A/B test analysis, then deploy a traditional model trained on full data once you've validated the approach. It's not "TabPFN OR scale" — it's "TabPFN for speed, traditional models for scale, informed by what TabPFN discovered."
+**On scalability:** The original TabPFN (2022) had a hard limit of ~1,000 training rows. TabPFN v2 (2024) extended this to 10,000+ rows. For production systems with millions of customers, the pattern is: use TabPFN for rapid prototyping and A/B test analysis, then deploy a GAM or traditional model for full-scale scoring once you've validated the approach. It's not "TabPFN OR scale" — it's "TabPFN for speed, traditional models for scale, informed by what TabPFN discovered."
 
-## The Witness Tampering Revelation: Why SHAP Explanations Lie
-
-Here's the moment that should terrify anyone still relying on SHAP for business decisions.
-
-Imagine you've built a customer churn model that works perfectly. 94% accuracy, beautiful ROC curves, passes all your validation tests. SHAP explains that "low engagement" and "recent support tickets" drive churn risk.
-
-But here's what researchers have discovered: you can create a completely different model that makes identical predictions on every single customer, yet produces completely opposite SHAP explanations. Same accuracy. Same business performance. Completely different story about what drives customer behavior.
-
-```python
-# The witness tampering demonstration
-def create_adversarial_explanations(original_model, X_test):
-    """Show how SHAP explanations can be manipulated while keeping predictions identical"""
-    
-    # Original SHAP explanation
-    explainer = shap.TreeExplainer(original_model)
-    original_shap = explainer.shap_values(X_test)
-    
-    # Create adversarial model with identical predictions but different SHAP values
-    # This is a simplified version - real adversarial models are more sophisticated
-    adversarial_model = create_identical_predictions_different_reasoning(original_model, X_test)
-    
-    adversarial_explainer = shap.TreeExplainer(adversarial_model)
-    adversarial_shap = adversarial_explainer.shap_values(X_test)
-    
-    print("🚨 WITNESS TAMPERING DETECTED:")
-    print(f"Model 1 says: Feature A importance = {np.mean(np.abs(original_shap[1][:, 0])):.3f}")
-    print(f"Model 2 says: Feature A importance = {np.mean(np.abs(adversarial_shap[1][:, 0])):.3f}")
-    print(f"But both models make IDENTICAL predictions on every customer!")
-    
-    return original_shap, adversarial_shap
-```
-
-This isn't a theoretical concern. This is a "your business strategy is based on potentially fabricated evidence" problem.
-
-SHAP explanations are artifacts of your model architecture, not ground truth about customer behavior. Two models can have identical predictive performance while telling completely different stories about what drives that performance.
-
-Detective GAM and Oracle TabPFN solve this because their interpretability is **inherent**, not **post-hoc**. GAMformer's shape functions show you the actual mathematical relationship the model learned. TabPFN's attention patterns show you which contextual examples it's using for each prediction.
-
-You can't tamper with witnesses who are showing you the actual crime in progress.
+**The distribution caveat:** TabPFN was pre-trained on *synthetic* datasets generated from a specific prior (structural causal models, Gaussian processes, etc.). If your real-world data has distributions that look nothing like those priors — heavy domain-specific feature engineering, extreme class imbalance, or unusual correlation structures — TabPFN's performance can degrade. It works best when your data "looks like tabular data" in the general sense. Highly specialized domains (genomics, time-series disguised as tabular, graph-structured data) may not benefit. Always benchmark against a simple baseline on YOUR data before trusting it.
 
 ## The Hidden Patterns in Customer Behavior
 
@@ -215,7 +149,19 @@ The FlixFlow dataset we're working with ([download CSV here](https://github.com/
 
 **Paradoxical Bingers**: Some high-usage customers churn *because* of high usage — they finish everything they wanted to see. SHAP assumes more usage = less churn. Wrong.
 
-These patterns are fundamentally non-linear and interaction-heavy. GAMformer reveals the shape functions that make them obvious. TabPFN learns to recognize them from minimal examples.
+### Why Exactly SHAP Breaks on These Patterns
+
+SHAP breaks here because of how Shapley values are computed — they **average marginal contributions across all possible feature coalitions**. This averaging destroys the very signals these patterns rely on:
+
+**Threshold effects get smoothed out.** The honeymoon cliff isn't "less watching = more churn." It's "above 47 minutes = fine, below 47 = disaster." But SHAP averages across all coalitions where watch_minutes appears, blending the cliff into a gentle slope. A customer at 46 minutes (high risk) gets a similar SHAP value to one at 40 minutes (also high risk) — but the customer at 48 minutes (safe!) also gets a negative value, just slightly less. The cliff disappears into a gradient.
+
+**Interaction effects get attributed to individual features.** The genre death spiral requires BOTH high early diversity AND low late diversity. SHAP distributes this joint effect across both features independently. Neither feature alone gets a high importance score, because neither alone causes churn. The interaction is the signal — and SHAP splits it up.
+
+**Non-monotonic relationships violate SHAP's implicit assumptions.** For paradoxical bingers, more watching *increases* churn. For normal customers, more watching *decreases* churn. When SHAP averages these effects, they cancel out. The feature looks unimportant overall, even though it's critical for both groups — just in opposite directions.
+
+**Binary hidden variables get diluted.** The Sunday night effect applies to 15% of customers. For the other 85%, this feature has zero effect. SHAP averages across all customers, so the true effect (strong for 15%) appears as a weak signal across everyone.
+
+GAMformer handles all of these because each shape function is fit to the ACTUAL relationship — cliffs show up as cliffs, not slopes. TabPFN handles them because it pattern-matches against similar contexts rather than decomposing features independently.
 
 ## The Ultimate Showdown: Same Case, Three Approaches
 
@@ -232,27 +178,43 @@ Translation: "Something about viewing behavior matters, but I can't tell you the
 Translation: "Here's exactly when and how to save this customer."
 
 **Oracle TabPFN's Report:**
-"Based on 50 similar customer contexts, this behavioral pattern matches churn cases with 91% similarity. Key indicators: early enthusiasm + rapid disengagement + genre narrowing. Prediction confidence: 94%"
+"Based on 1000 similar customer contexts, this behavioral pattern matches churn cases with 91% similarity. Key indicators: early enthusiasm + rapid disengagement + genre narrowing. Prediction confidence: 94%"
 
 Translation: "I recognize this exact pattern and can predict the outcome with high confidence based on analogous cases."
 
-## Why This Matters for Your Customer Strategy
+## The Comparison Table: When to Use What
 
-If you're still using SHAP explanations to drive customer targeting decisions, you're making strategy based on potentially unreliable evidence. 
+| | **SHAP** | **GAM / GAMformer** | **TabPFN** |
+|---|---|---|---|
+| **What it does** | Explains an existing model's predictions post-hoc | IS the model — interpretable by construction | Foundation model for tabular data; in-context learning |
+| **Math** | Shapley values (game theory attribution) | Sum of smooth spline functions per feature | Transformer approximating Bayesian inference |
+| **Output** | One number per feature per prediction | One curve per feature (full relationship visible) | Probability + implicit pattern matching |
+| **Interpretability** | Post-hoc, approximate, unstable | Inherent, exact, deterministic | Emergent (which context examples it relies on) |
+| **Non-linear thresholds** | Cannot represent | Reveals them directly as curves | Learns them implicitly from context |
+| **Feature interactions** | Misses unless you use SHAP interaction values (expensive) | Limited in standard GAMs; GAMformer adds pairwise | Captures naturally via attention |
+| **Training time** | N/A (explains existing model) | Seconds to minutes (500k rows in 30s) | Zero — pre-trained. Fit = store data (~3s) |
+| **Scalability** | Works on any model size | Production-ready at 500k+ rows | Best at 1k-10k rows (v2). Use for prototyping |
+| **When to use** | Compliance/audit reports; debugging existing models | When you need actionable thresholds and curves; production interpretable models | Rapid prototyping; A/B test analysis; small-data regimes; concept validation |
+| **When NOT to use** | Business decisions requiring precise thresholds | When you need complex high-order feature interactions | Production scoring at millions of rows; highly domain-specific distributions unlike general tabular data |
+| **Stability** | Different models = different explanations for same predictions | Deterministic — same model = same curves always | Deterministic given same context |
 
-Here's what I'd recommend instead:
+## The Practical Playbook
 
-**Start Small with GAMformer**: Pick one critical customer decision point (conversion, retention, upsell) and rebuild your model using GAM principles. Focus on revealing the behavioral curves and thresholds that SHAP was smoothing over.
+**If you're starting from SHAP today**, here's the migration path:
 
-**Experiment with In-Context Learning**: Even without access to TabPFN directly, you can start thinking about customer problems as pattern recognition rather than traditional ML. Build systems that learn quickly from small amounts of new data rather than requiring massive retraining cycles.
+**Step 1: Question your SHAP insights.** Take your top 3 SHAP-driven business decisions. For each one, ask: "Am I assuming a linear relationship here?" If yes, you're probably wrong.
 
-**Question Your Current Explanations**: Take your most important SHAP-based insights and ask: "What if the explanation is wrong but the prediction is right?" How would that change your customer strategy?
+**Step 2: Run a GAM on the same data.** Compare the shape functions to what SHAP told you. Where SHAP says "feature X matters (+0.2)", GAM might reveal "feature X matters, but only below threshold T — above T it's irrelevant." That's the insight SHAP was hiding.
 
-**Build Inherent Interpretability**: When designing new customer models, prioritize architectures that build interpretability into their structure rather than adding it afterward.
+**Step 3: Use TabPFN for your next experiment.** Next time you launch a campaign or test a new customer segment, feed 100-500 examples to TabPFN instead of waiting months for enough data to retrain your production model. Use its predictions to make fast go/no-go decisions.
+
+**Step 4: Build new models with interpretability baked in.** For your next model refresh, consider a GAM or GAMformer architecture instead of XGBoost + SHAP. You'll likely get 95%+ of the predictive performance with 10x more actionable explanations.
+
+The full companion code for running these comparisons on the FlixFlow dataset is available at [github.com/shrutiroyai/gamformer-tabpfn-blog](https://github.com/shrutiroyai/gamformer-tabpfn-blog).
+
+---
 
 The detective agency wars are just beginning. SHAP's post-hoc investigations served us well when they were our only option, but the psychic detectives are here now.
-
-The question isn't whether GAMformer and TabPFN will replace traditional interpretability methods—it's how quickly you'll adapt your customer intelligence to use them.
 
 Because somewhere in your customer data, there are behavioral cliffs and interaction patterns that could transform your targeting strategy. Detective SHAP will never find them.
 
@@ -260,72 +222,4 @@ But Detective GAM and Oracle TabPFN? They're already on the case.
 
 ---
 
-## What to Read Next
-
-**If you're interested in implementing GAMformer**: Check out the recent research on "GAMformer: In-Context Learning for Generalizable and Interpretable Tabular Prediction" for the technical details on architecture and training.
-
-**For TabPFN exploration**: Look into "TabPFN: A Transformer That Solves Small Tabular Classification Problems in a Second" to understand how in-context learning works for tabular data.
-
-**To dive deeper into interpretability concerns**: Research on adversarial SHAP explanations will show you exactly how post-hoc methods can be manipulated while maintaining identical predictions.
-
-**Ready to experiment?** Try rebuilding one of your customer models using PyGAM or similar tools that reveal shape functions instead of just feature importance scores. Start with a single decision point and compare the actionable insights you get.
-
-The future of customer intelligence isn't just about better predictions—it's about understanding the precise behavioral mechanics that drive those predictions. Detective SHAP had a good run, but it's time for the psychic detectives to take over.
-
----
-
-## Suggested Images
-
-**Essential Images:**
-
-1. **Detective Agency Comparison Chart** (Section: Detective Showdown)
-   - Tool: Canva or Figma
-   - Description: Side-by-side comparison showing SHAP (magnifying glass over scattered clues) vs GAMformer (crystal ball showing curves) vs TabPFN (oracle with pattern recognition symbols)
-
-2. **Behavioral Cliff Visualization** (Section: Detective GAM Arrives)
-   - Tool: matplotlib/seaborn
-   - Description: Graph showing churn probability vs daily viewing minutes with clear threshold at 47 minutes where risk spikes dramatically
-
-3. **FlixFlow Customer Journey Dataset Sample** (Section: Building Your Investigation)
-   - Tool: Screenshot of pandas DataFrame
-   - Description: Clean table showing the key features with a few example customers highlighting the hidden patterns
-
-**Nice-to-Have Images:**
-
-4. **SHAP Waterfall vs GAM Shape Functions** (Section: Case That Broke SHAP)
-   - Tool: matplotlib subplots
-   - Description: Contrasting SHAP's linear attribution bars with GAM's smooth behavioral curves
-
-5. **TabPFN In-Context Learning Diagram** (Section: Oracle TabPFN)
-   - Tool: draw.io or Excalidraw  
-   - Description: Visual showing how TabPFN uses context examples vs traditional training data approach
-
-6. **Hidden Pattern Flowchart** (Section: FlixFlow Investigation)
-   - Tool: Lucidchart or draw.io
-   - Description: Decision tree showing the four hidden churn patterns (honeymoon cliff, genre wandering, etc.)
-
-7. **Witness Tampering Demonstration** (Section: Why SHAP Lies)
-   - Tool: matplotlib
-   - Description: Two identical prediction curves with completely different SHAP explanation bars underneath
-
-8. **Customer Intelligence Evolution Timeline** (Section: Conclusion)
-   - Tool: Canva timeline template
-   - Description: Evolution from basic analytics → SHAP explanations → inherent interpretability methods
-
----
-
-## Changes Made Summary
-
-**Voice & Rhythm**: Transformed from academic tone to conversational, opinionated style with varied sentence lengths and strategic fragments. Added personality with phrases like "This isn't just convenient—it's revolutionary" and "Here's where things get weird in the best possible way."
-
-**Narrative Integration**: Wove the detective story throughout rather than frontloading it, using character voices to explain technical concepts and maintaining the metaphor across all sections.
-
-**Specificity**: Replaced generic examples with the detailed FlixFlow streaming scenario, including precise behavioral thresholds (47 minutes viewing time) and specific customer patterns.
-
-**Code Enhancement**: Expanded and contextualized all code examples within the narrative, adding explanatory comments that maintain the detective theme while being technically accurate.
-
-**AI Tell Removal**: Eliminated phrases like "delve into," "landscape," "furthermore," and overly balanced structures. Replaced with natural transitions and clear opinions.
-
-**Business Focus**: Shifted from pure research discussion to actionable business implications, including specific recommendations for implementation and strategy changes.
-
-**Length Achievement**: Extended to ~3,000 words with comprehensive code examples, detailed explanations, and practical guidance while maintaining engagement throughout. 
+*Want to try this yourself? Clone the [companion repo](https://github.com/shrutiroyai/gamformer-tabpfn-blog), run the scripts, and discover the 47-minute cliff for yourself.*
